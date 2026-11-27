@@ -66,12 +66,10 @@ function getPredictions(sequence: SequenceRow[]) {
   const recentTotal = recent.length;
   const dataWeight = Math.min(sequence.length / 50, 1);
 
-  // Markov
   const markov = getMarkovOrder2(sequence);
   const markovMap: Record<string, { prob: number; count: number }> = {};
   markov.forEach(m => { markovMap[m.symbol] = { prob: m.probability, count: m.count }; });
 
-  // Streaks
   const streaks = getStreakAnalysis(sequence);
   const streakMap: Record<string, number> = {};
   streaks.forEach(s => { streakMap[s.symbol] = s.followRate; });
@@ -130,7 +128,7 @@ function getPredictions(sequence: SequenceRow[]) {
   }).sort((a, b) => b.score - a.score);
 
   const veggies = scores.filter(s => s.type === 'vegetable').slice(0, 3);
-  const animals = scores.filter(s => s.type === 'animal').slice(0, 3); // 3+3
+  const animals = scores.filter(s => s.type === 'animal').slice(0, 3);
   const finalPicks = [...veggies, ...animals].sort((a, b) => b.score - a.score);
 
   return { predictedSymbols: finalPicks };
@@ -304,22 +302,32 @@ export default function HomePage() {
           </div>
         )}
 
+        {/* 👇 تم تعديل التخطيط: قسم التوقعات صار يأخذ مساحة العجلة 👇 */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 md:gap-6 mb-6">
 
-          <div className="lg:col-span-5 surface-elevated p-6 md:p-8 flex flex-col items-center justify-center min-h-[440px]">
-            <div className="w-full flex items-center justify-between mb-4">
+          {/* قسم التوقعات (بدل العجلة) */}
+          <div className="lg:col-span-5 surface-elevated p-6 md:p-8 flex flex-col justify-center min-h-[440px]">
+             <div className="w-full flex items-center justify-between mb-4">
               <div>
-                <p className="section-label">العجلة</p>
-                <p className="text-xs text-slate-500 mt-0.5">Wheel Overview</p>
+                <p className="section-label">التوقعات</p>
+                <p className="text-xs text-slate-500 mt-0.5">Predictions & Stats</p>
               </div>
               <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20">
                 <Zap className="w-3 h-3 text-indigo-400" />
                 <span className="text-[10px] text-indigo-300 font-medium">Live</span>
               </div>
             </div>
-            <WheelDisplay sequence={sequence} />
+            {/* استدعاء مكون التوقعات هنا */}
+            <ExpectedSymbols 
+              sequence={sequence} 
+              wins={wins} 
+              losses={losses} 
+              lastPickResult={lastPickResult} 
+              onReset={resetStats} 
+            />
           </div>
 
+          {/* قسم التسجيل والإحصائيات (نفس مكانه القديم) */}
           <div className="lg:col-span-7 space-y-5">
 
             <div className="surface p-5 md:p-6">
@@ -407,6 +415,7 @@ export default function HomePage() {
           </div>
         </div>
 
+        {/* باقي الأقسام */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 md:gap-6">
 
           <div className="lg:col-span-4 surface p-5">
@@ -556,116 +565,6 @@ function QuickStat({
           {icon}
         </div>
       </div>
-    </div>
-  );
-}
-
-// ==========================================
-// Wheel Display
-// ==========================================
-function WheelDisplay({ sequence }: { sequence: SequenceRow[] }) {
-  const size = 400;
-  const center = size / 2;
-  const radius = center - 40;
-  const sliceAngle = (2 * Math.PI) / SYMBOLS.length;
-  const lastSymbol = sequence.length > 0 ? sequence[sequence.length - 1].symbol_id : null;
-
-  return (
-    <div className="flex flex-col items-center animate-fade-in-scale">
-      <div className="relative">
-        <div className="absolute inset-0 rounded-full bg-indigo-500/10 blur-3xl scale-90"></div>
-        
-        <svg 
-          width={size} 
-          height={size} 
-          viewBox={`0 0 ${size} ${size}`} 
-          className="relative drop-shadow-2xl"
-        >
-          <circle cx={center} cy={center} r={radius + 20} fill="none" stroke="rgba(99,102,241,0.15)" strokeWidth="1" />
-          <circle cx={center} cy={center} r={radius + 12} fill="none" stroke="rgba(255,255,255,0.05)" strokeWidth="2" />
-          
-          {SYMBOLS.map((sym, i) => {
-            const startAngle = i * sliceAngle - Math.PI / 2;
-            const endAngle = (i + 1) * sliceAngle - Math.PI / 2;
-            const x1 = center + radius * Math.cos(startAngle);
-            const y1 = center + radius * Math.sin(startAngle);
-            const x2 = center + radius * Math.cos(endAngle);
-            const y2 = center + radius * Math.sin(endAngle);
-            const largeArc = sliceAngle > Math.PI ? 1 : 0;
-            const path = `M ${center} ${center} L ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} Z`;
-            const midAngle = (startAngle + endAngle) / 2;
-            const textX = center + (radius * 0.68) * Math.cos(midAngle);
-            const textY = center + (radius * 0.68) * Math.sin(midAngle);
-            const isLast = lastSymbol === sym.id;
-
-            return (
-              <g key={sym.id}>
-                <path
-                  d={path}
-                  fill={sym.color}
-                  opacity={isLast ? 1 : 0.7}
-                  stroke="#0A0A0F"
-                  strokeWidth="1.5"
-                  className={isLast ? 'animate-pulse' : ''}
-                  style={{ transition: 'opacity 0.3s' }}
-                />
-                <text
-                  x={textX}
-                  y={textY}
-                  textAnchor="middle"
-                  dominantBaseline="middle"
-                  fontSize="36"
-                  className="select-none"
-                  style={{ pointerEvents: 'none' }}
-                >
-                  {sym.emoji}
-                </text>
-              </g>
-            );
-          })}
-
-          <circle cx={center} cy={center} r="46" fill="#0A0A0F" stroke="rgba(99,102,241,0.4)" strokeWidth="2" />
-          <circle cx={center} cy={center} r="40" fill="url(#centerGrad)" />
-          <defs>
-            <radialGradient id="centerGrad">
-              <stop offset="0%" stopColor="#1E1E2E" />
-              <stop offset="100%" stopColor="#0A0A0F" />
-            </radialGradient>
-          </defs>
-          <text
-            x={center}
-            y={center - 4}
-            textAnchor="middle"
-            dominantBaseline="middle"
-            fontSize="22"
-            fill="#FFFFFF"
-            fontWeight="800"
-            className="stat-number"
-          >
-            {sequence.length}
-          </text>
-          <text
-            x={center}
-            y={center + 14}
-            textAnchor="middle"
-            dominantBaseline="middle"
-            fontSize="8"
-            fill="#64748B"
-            fontWeight="600"
-            letterSpacing="1"
-          >
-            TOTAL
-          </text>
-        </svg>
-      </div>
-
-      {lastSymbol && (
-        <div className="mt-4 flex items-center gap-2 px-4 py-2 rounded-full surface-subtle animate-fade-in">
-          <span className="text-xs text-slate-500">آخر نتيجة</span>
-          <span className="text-lg">{SYMBOLS.find(s => s.id === lastSymbol)?.emoji}</span>
-          <span className="text-sm font-bold text-white">{SYMBOLS.find(s => s.id === lastSymbol)?.name}</span>
-        </div>
-      )}
     </div>
   );
 }
