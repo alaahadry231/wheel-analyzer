@@ -35,7 +35,6 @@ export const SYMBOLS: SymbolInfo[] = [
   { id: 'fish',    name: 'سمكة',   emoji: '🐟', color: '#3B82F6', type: 'animal', multiplier: 25 },
 ];
 
-// الاحتمال النظري = (1 / المضاعف) * 100
 const THEORETICAL_WEIGHTS: Record<SymbolId, number> = (() => {
   const raw: Record<string, number> = {};
   let sum = 0;
@@ -742,7 +741,6 @@ function getAverageInterval(intervals: number[]): number | null {
 }
 
 // ===== Markov Chain (Order 2) =====
-// لما يكون آخر رمزين (A, B)، شو الرمز اللي بيجي بعده؟
 interface MarkovResult {
   symbol: SymbolId;
   count: number;
@@ -780,7 +778,6 @@ function getMarkovOrder2(sequence: SequenceRow[]): MarkovResult[] {
 }
 
 // ===== Streaks Analysis =====
-// شو احتمالية ظهور نفس الرمز مرة تانية بعد ظهوره؟
 interface StreakInfo {
   symbol: SymbolId;
   occurrences: number;
@@ -836,7 +833,7 @@ function ConfidenceBadge({ level }: { level: Confidence }) {
 }
 
 // ==========================================
-// Expected Symbols — LEVEL 3
+// Expected Symbols — LEVEL 3 (3 Vegetables + 3 Animals)
 // ==========================================
 function ExpectedSymbols({ sequence }: { sequence: SequenceRow[] }) {
   if (sequence.length === 0) {
@@ -917,12 +914,12 @@ function ExpectedSymbols({ sequence }: { sequence: SequenceRow[] }) {
   }).sort((a, b) => b.score - a.score);
 
   const veggies = scores.filter(s => s.type === 'vegetable').slice(0, 3);
-  const animals = scores.filter(s => s.type === 'animal').slice(0, 2);
+  const animals = scores.filter(s => s.type === 'animal').slice(0, 3);
   const finalPicks = [...veggies, ...animals].sort((a, b) => b.score - a.score);
 
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-5 gap-1.5">
+      <div className="grid grid-cols-6 gap-1.5">
         {finalPicks.map(s => (
           <div 
             key={s.id} 
