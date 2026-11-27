@@ -56,6 +56,87 @@ interface SequenceRow {
 }
 
 // ==========================================
+// دالة التوقعات (مشتركة)
+// ==========================================
+function getPredictions(sequence: SequenceRow[]) {
+  if (sequence.length === 0) return { predictedSymbols: [] };
+
+  const total = sequence.length;
+  const recent = sequence.slice(-15);
+  const recentTotal = recent.length;
+  const dataWeight = Math.min(sequence.length / 50, 1);
+
+  // Markov
+  const markov = getMarkovOrder2(sequence);
+  const markovMap: Record<string, { prob: number; count: number }> = {};
+  markov.forEach(m => { markovMap[m.symbol] = { prob: m.probability, count: m.count }; });
+
+  // Streaks
+  const streaks = getStreakAnalysis(sequence);
+  const streakMap: Record<string, number> = {};
+  streaks.forEach(s => { streakMap[s.symbol] = s.followRate; });
+
+  const scores = SYMBOLS.map(sym => {
+    const theoreticalPct = THEORETICAL_WEIGHTS[sym.id];
+    const totalCount = sequence.filter(s => s.symbol_id === sym.id).length;
+    const generalPct = (totalCount / total) * 100;
+    const recentCount = recent.filter(s => s.symbol_id === sym.id).length;
+    const recentPct = recentTotal > 0 ? (recentCount / recentTotal) * 100 : 0;
+
+    let currentGap = 0;
+    for (let i = sequence.length - 1; i >= 0; i--) {
+      if (sequence[i].symbol_id === sym.id) break;
+      currentGap++;
+    }
+
+    const intervals = getSymbolIntervals(sequence, sym.id);
+    const avgInterval = getAverageInterval(intervals);
+    let overdueBonus = 0;
+    if (avgInterval !== null && avgInterval > 0 && currentGap / avgInterval > 1.5) {
+      overdueBonus = 10;
+    }
+
+    const gapWeight = Math.min((currentGap / Math.max(total, 1)) * 100 * 2, 20);
+
+    const markovProb = markovMap[sym.id]?.prob ?? 0;
+    const markovPatternCount = markovMap[sym.id]?.count ?? 0;
+    const streakRate = streakMap[sym.id] ?? 0;
+
+    const dataScore = 
+      (generalPct * 0.4) +
+      (recentPct * 0.3) +
+      (gapWeight * 0.2) +
+      (overdueBonus > 0 ? overdueBonus : 0);
+
+    const advancedBonus = (markovProb * 0.3) + (streakRate * 0.15);
+    const blendedScore = (theoreticalPct * (1 - dataWeight)) + ((dataScore + advancedBonus) * dataWeight);
+
+    const confidence = getConfidence(sequence, markovPatternCount);
+
+    return {
+      ...sym,
+      score: blendedScore,
+      currentGap,
+      avgInterval,
+      overdueBonus,
+      generalPct,
+      recentPct,
+      theoreticalPct,
+      markovProb,
+      markovPatternCount,
+      streakRate,
+      confidence,
+    };
+  }).sort((a, b) => b.score - a.score);
+
+  const veggies = scores.filter(s => s.type === 'vegetable').slice(0, 3);
+  const animals = scores.filter(s => s.type === 'animal').slice(0, 3); // 3+3
+  const finalPicks = [...veggies, ...animals].sort((a, b) => b.score - a.score);
+
+  return { predictedSymbols: finalPicks };
+}
+
+// ==========================================
 // المكون الرئيسي
 // ==========================================
 export default function HomePage() {
@@ -63,6 +144,10 @@ export default function HomePage() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [wins, setWins] = useState<number>(0);
+  const [losses, setLosses] = useState<number>(0);
+  const [lastPickResult, setLastPickResult] = useState<'win' | 'loss' | null>(null);
 
   const fetchSequence = useCallback(async () => {
     try {
@@ -85,9 +170,33 @@ export default function HomePage() {
     init();
   }, [fetchSequence]);
 
+  useEffect(() => {
+    const savedWins = localStorage.getItem('wheelAnalyzer_wins');
+    const savedLosses = localStorage.getItem('wheelAnalyzer_losses');
+    if (savedWins) setWins(parseInt(savedWins, 10));
+    if (savedLosses) setLosses(parseInt(savedLosses, 10));
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem('wheelAnalyzer_wins', wins.toString());
+    localStorage.setItem('wheelAnalyzer_losses', losses.toString());
+  }, [wins, losses]);
+
   const handleAddSymbol = useCallback(async (symbolId: SymbolId) => {
     if (submitting) return;
     setSubmitting(true);
+
+    const { predictedSymbols } = getPredictions(sequence);
+    const wasInPicks = predictedSymbols.some((p: { id: SymbolId }) => p.id === symbolId);
+
+    if (wasInPicks) {
+      setWins(prev => prev + 1);
+      setLastPickResult('win');
+    } else {
+      setLosses(prev => prev + 1);
+      setLastPickResult('loss');
+    }
+
     try {
       const res = await fetch('/api/sequence', {
         method: 'POST',
@@ -102,7 +211,7 @@ export default function HomePage() {
     } finally {
       setSubmitting(false);
     }
-  }, [submitting, fetchSequence]);
+  }, [submitting, fetchSequence, sequence]);
 
   const handleUndo = useCallback(async () => {
     if (submitting || sequence.length === 0) return;
@@ -134,6 +243,15 @@ export default function HomePage() {
       setSubmitting(false);
     }
   }, [submitting, fetchSequence]);
+
+  const resetStats = () => {
+    if (!confirm('هل أنت متأكد من تصفير إحصائيات الرابح والخاسر؟')) return;
+    setWins(0);
+    setLosses(0);
+    setLastPickResult(null);
+    localStorage.removeItem('wheelAnalyzer_wins');
+    localStorage.removeItem('wheelAnalyzer_losses');
+  };
 
   if (loading) {
     return (
@@ -327,7 +445,13 @@ export default function HomePage() {
                 <p className="text-[10px] text-slate-500">Predicted · Level 3</p>
               </div>
             </div>
-            <ExpectedSymbols sequence={sequence} />
+            <ExpectedSymbols 
+              sequence={sequence} 
+              wins={wins} 
+              losses={losses} 
+              lastPickResult={lastPickResult} 
+              onReset={resetStats} 
+            />
           </div>
 
           <div className="lg:col-span-12 surface p-5">
@@ -720,7 +844,6 @@ function TransitionAnalyzer({ sequence }: { sequence: SequenceRow[] }) {
 // Advanced Analysis: Level 3
 // ==========================================
 
-// Intervals
 function getSymbolIntervals(sequence: SequenceRow[], symbolId: SymbolId): number[] {
   const indexes: number[] = [];
   sequence.forEach((row, idx) => {
@@ -740,7 +863,6 @@ function getAverageInterval(intervals: number[]): number | null {
   return sum / intervals.length;
 }
 
-// ===== Markov Chain (Order 2) =====
 interface MarkovResult {
   symbol: SymbolId;
   count: number;
@@ -777,7 +899,6 @@ function getMarkovOrder2(sequence: SequenceRow[]): MarkovResult[] {
     .sort((a, b) => b.probability - a.probability);
 }
 
-// ===== Streaks Analysis =====
 interface StreakInfo {
   symbol: SymbolId;
   occurrences: number;
@@ -809,7 +930,6 @@ function getStreakAnalysis(sequence: SequenceRow[]): StreakInfo[] {
   });
 }
 
-// ===== Confidence Level =====
 type Confidence = 'high' | 'medium' | 'low';
 
 function getConfidence(sequence: SequenceRow[], patternCount: number): Confidence {
@@ -833,92 +953,67 @@ function ConfidenceBadge({ level }: { level: Confidence }) {
 }
 
 // ==========================================
-// Expected Symbols — LEVEL 3 (3 Vegetables + 3 Animals)
+// Expected Symbols — LEVEL 3 (3 Vegetables + 3 Animals) with Win/Loss
 // ==========================================
-function ExpectedSymbols({ sequence }: { sequence: SequenceRow[] }) {
+function ExpectedSymbols({ 
+  sequence, 
+  wins, 
+  losses, 
+  lastPickResult, 
+  onReset 
+}: { 
+  sequence: SequenceRow[]; 
+  wins: number; 
+  losses: number; 
+  lastPickResult: 'win' | 'loss' | null;
+  onReset: () => void;
+}) {
   if (sequence.length === 0) {
     return <p className="text-xs text-slate-600 text-center py-6">لا توجد بيانات كافية</p>;
   }
 
-  const total = sequence.length;
-  const recent = sequence.slice(-15);
-  const recentTotal = recent.length;
-  const dataWeight = Math.min(sequence.length / 50, 1);
+  const { predictedSymbols: finalPicks } = getPredictions(sequence);
 
-  // Markov
-  const markov = getMarkovOrder2(sequence);
-  const markovMap: Record<string, { prob: number; count: number }> = {};
-  markov.forEach(m => { markovMap[m.symbol] = { prob: m.probability, count: m.count }; });
-
-  // Streaks
-  const streaks = getStreakAnalysis(sequence);
-  const streakMap: Record<string, number> = {};
-  streaks.forEach(s => { streakMap[s.symbol] = s.followRate; });
-
-  const scores = SYMBOLS.map(sym => {
-    const theoreticalPct = THEORETICAL_WEIGHTS[sym.id];
-    const totalCount = sequence.filter(s => s.symbol_id === sym.id).length;
-    const generalPct = (totalCount / total) * 100;
-    const recentCount = recent.filter(s => s.symbol_id === sym.id).length;
-    const recentPct = recentTotal > 0 ? (recentCount / recentTotal) * 100 : 0;
-
-    let currentGap = 0;
-    for (let i = sequence.length - 1; i >= 0; i--) {
-      if (sequence[i].symbol_id === sym.id) break;
-      currentGap++;
-    }
-
-    const intervals = getSymbolIntervals(sequence, sym.id);
-    const avgInterval = getAverageInterval(intervals);
-    let overdueBonus = 0;
-    if (avgInterval !== null && avgInterval > 0 && currentGap / avgInterval > 1.5) {
-      overdueBonus = 10;
-    }
-
-    const gapWeight = Math.min((currentGap / Math.max(total, 1)) * 100 * 2, 20);
-
-    // Markov factor (0-100)
-    const markovProb = markovMap[sym.id]?.prob ?? 0;
-    const markovPatternCount = markovMap[sym.id]?.count ?? 0;
-
-    // Streak factor
-    const streakRate = streakMap[sym.id] ?? 0;
-
-    // Blend: dataWeight controls how much we trust actual data
-    const dataScore = 
-      (generalPct * 0.4) +
-      (recentPct * 0.3) +
-      (gapWeight * 0.2) +
-      (overdueBonus > 0 ? overdueBonus : 0);
-
-    // Markov + streak add extra signal
-    const advancedBonus = (markovProb * 0.3) + (streakRate * 0.15);
-    const blendedScore = (theoreticalPct * (1 - dataWeight)) + ((dataScore + advancedBonus) * dataWeight);
-
-    const confidence = getConfidence(sequence, markovPatternCount);
-
-    return {
-      ...sym,
-      score: blendedScore,
-      currentGap,
-      avgInterval,
-      overdueBonus,
-      generalPct,
-      recentPct,
-      theoreticalPct,
-      markovProb,
-      markovPatternCount,
-      streakRate,
-      confidence,
-    };
-  }).sort((a, b) => b.score - a.score);
-
-  const veggies = scores.filter(s => s.type === 'vegetable').slice(0, 3);
-  const animals = scores.filter(s => s.type === 'animal').slice(0, 3);
-  const finalPicks = [...veggies, ...animals].sort((a, b) => b.score - a.score);
+  const totalBets = wins + losses;
+  const winRate = totalBets > 0 ? (wins / totalBets) * 100 : 0;
 
   return (
     <div className="space-y-3">
+      <div className="relative mb-2">
+        <div className="grid grid-cols-3 gap-2">
+          <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-lg p-2 text-center">
+            <div className="text-[9px] text-emerald-300 mb-1">رابح</div>
+            <div className="text-lg font-bold text-emerald-400 font-mono">{wins}</div>
+          </div>
+          <div className="bg-rose-500/10 border border-rose-500/20 rounded-lg p-2 text-center">
+            <div className="text-[9px] text-rose-300 mb-1">خاسر</div>
+            <div className="text-lg font-bold text-rose-400 font-mono">{losses}</div>
+          </div>
+          <div className="bg-white/[0.02] border border-white/10 rounded-lg p-2 text-center">
+            <div className="text-[9px] text-slate-400 mb-1">نسبة النجاح</div>
+            <div className="text-lg font-bold text-white font-mono">{winRate.toFixed(1)}%</div>
+          </div>
+        </div>
+
+        <button
+          onClick={onReset}
+          className="absolute -top-6 left-0 text-[9px] text-slate-500 hover:text-rose-400 transition-colors flex items-center gap-1"
+          title="تصفير الإحصائيات"
+        >
+          <RotateCcw className="w-3 h-3" /> تصفير
+        </button>
+      </div>
+
+      {lastPickResult && (
+        <div className={`mb-3 p-2 rounded-lg text-center text-xs font-bold ${
+          lastPickResult === 'win' 
+            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' 
+            : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+        }`}>
+          {lastPickResult === 'win' ? '✅ آخر نتيجة: رابح' : '❌ آخر نتيجة: خاسر'}
+        </div>
+      )}
+
       <div className="grid grid-cols-6 gap-1.5">
         {finalPicks.map(s => (
           <div 
@@ -971,10 +1066,10 @@ function ExpectedSymbols({ sequence }: { sequence: SequenceRow[] }) {
         ))}
       </div>
 
-      {markov.length > 0 && (
+      {finalPicks.length > 0 && (
         <div className="pt-2 border-t border-white/5">
           <p className="text-[9px] text-slate-500 mb-1">
-            🔗 النمط: آخر رمزين → {markov.slice(0, 3).map(m => SYMBOLS.find(s => s.id === m.symbol)?.emoji).join(' ')}
+            🔗 النمط: آخر رمزين → {finalPicks.slice(0, 3).map((s) => s.emoji).join(' ')}
           </p>
         </div>
       )}
@@ -1010,7 +1105,6 @@ function EVCalculator({ sequence }: { sequence: SequenceRow[] }) {
   SYMBOLS.forEach(s => { counts[s.id] = 0; });
   sequence.forEach(s => { counts[s.symbol_id]++; });
 
-  // blend: 60% actual + 40% theoretical
   const dataWeight = Math.min(sequence.length / 100, 1);
 
   const results = SYMBOLS.map(sym => {
